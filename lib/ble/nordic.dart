@@ -1,3 +1,4 @@
+export 'beaconx_frame_parser.dart';
 export 'beaconx_parser.dart';
 export 'nordic_option_lists.dart';
 export 'nordic_order_api.dart';

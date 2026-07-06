@@ -17,12 +17,27 @@ class NordicDfuException implements Exception {
 class NordicDfuService {
   NordicDfuService._();
 
+  static const _androidChannel = MethodChannel('com.moko.ft.nordic/dfu');
+  static const _androidEvents = EventChannel('com.moko.ft.nordic/dfu_events');
+
   static Future<void> start({
     required String address,
     required String filePath,
+    String? deviceName,
+    bool isUpgradeDisconnected = false,
     void Function(String status)? onStatus,
     void Function(int percent)? onProgress,
   }) async {
+    if (Platform.isAndroid) {
+      return _startAndroidNative(
+        address: address,
+        filePath: filePath,
+        deviceName: deviceName,
+        isUpgradeDisconnected: isUpgradeDisconnected,
+        onStatus: onStatus,
+        onProgress: onProgress,
+      );
+    }
     final completer = Completer<void>();
     var connectAttempts = 0;
     var finished = false;
@@ -74,7 +89,8 @@ class NordicDfuService {
             onDfuProcessStarting: (_) => onStatus?.call('DfuProcessStarting...'),
             onEnablingDfuMode: (_) => onStatus?.call('EnablingDfuMode...'),
             onFirmwareValidating: (_) => onStatus?.call('FirmwareValidating...'),
-            onProgressChanged: (_, percent, __, ___, ____, _____) {
+            onProgressChanged: (_, percent, speed, avgSpeed, currentPart, partsTotal) {
+              void _ = (speed, avgSpeed, currentPart, partsTotal);
               onProgress?.call(percent);
               onStatus?.call('Progress:$percent%');
             },
@@ -82,7 +98,8 @@ class NordicDfuService {
               onStatus?.call('DfuAborted...');
               finishError(NordicDfuException('DfuAborted'));
             },
-            onError: (_, __, ___, message) {
+            onError: (address, error, errorType, message) {
+              void _ = (address, error, errorType);
               debugPrint('[BXP-Nordic DFU] error: $message');
               finishError(
                 NordicDfuException(
@@ -106,5 +123,61 @@ class NordicDfuService {
     });
 
     return completer.future;
+  }
+
+  static Future<void> _startAndroidNative({
+    required String address,
+    required String filePath,
+    String? deviceName,
+    bool isUpgradeDisconnected = false,
+    void Function(String status)? onStatus,
+    void Function(int percent)? onProgress,
+  }) async {
+    final completer = Completer<void>();
+    StreamSubscription<dynamic>? sub;
+
+    sub = _androidEvents.receiveBroadcastStream().listen((event) {
+      if (event is! Map) {
+        return;
+      }
+      final type = event['type'];
+      if (type == 'status') {
+        final status = (event['status'] ?? '').toString();
+        if (status.isNotEmpty) onStatus?.call(status);
+      } else if (type == 'progress') {
+        final percent = event['percent'];
+        if (percent is int) {
+          onProgress?.call(percent);
+        }
+        final status = (event['status'] ?? '').toString();
+        if (status.isNotEmpty) onStatus?.call(status);
+      } else if (type == 'completed') {
+        if (!completer.isCompleted) completer.complete();
+      } else if (type == 'error') {
+        final message = (event['message'] ?? 'Opps!DFU Failed. Please try again!').toString();
+        if (!completer.isCompleted) completer.completeError(NordicDfuException(message));
+      }
+    }, onError: (Object e) {
+      if (!completer.isCompleted) completer.completeError(e);
+    });
+
+    onStatus?.call('Waiting...');
+    try {
+      await _androidChannel.invokeMethod<void>('start', {
+        'address': address,
+        'filePath': filePath,
+        if (deviceName != null && deviceName.isNotEmpty) 'deviceName': deviceName,
+        'isUpgradeDisconnected': isUpgradeDisconnected,
+      });
+    } catch (e) {
+      await sub.cancel();
+      rethrow;
+    }
+
+    try {
+      return await completer.future;
+    } finally {
+      await sub.cancel();
+    }
   }
 }

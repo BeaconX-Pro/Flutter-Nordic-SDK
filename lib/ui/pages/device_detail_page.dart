@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../ble/nordic.dart';
 import '../../dfu/nordic_dfu_coordinator.dart';
 import '../../ui/theme/device_detail_theme.dart';
+import '../../ui/widgets/ble_loading_overlay.dart';
 import '../../ui/widgets/common_confirm_dialog.dart';
 import '../../viewmodels/ble_scan_view_model.dart';
 import 'device_detail/tabs/device_tab.dart';
@@ -41,9 +42,66 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
     super.initState();
     _disconnectSub = widget.session.client.disconnectEvents.listen(_onDisconnect);
     _lockTimeoutSub = widget.session.client.lockTimeoutEvents.listen(_onLockTimeout);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadSlotTab());
+  }
+
+  Future<void> _loadSlotTab() async {
+    try {
+      await runWithBleLoading(context, () => widget.session.loadSlotTabData());
+      if (mounted) setState(() {});
+    } catch (error, stack) {
+      debugPrint('[BXP-Nordic] loadSlotTab failed: $error\n$stack');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load slot data: $error')),
+        );
+      }
+    } finally {
       widget.onInitialLoadComplete?.call();
-    });
+    }
+  }
+
+  Future<void> _loadDeviceTab() async {
+    if (widget.session.isDeviceTabLoaded) return;
+    try {
+      await runWithBleLoading(context, () => widget.session.loadDeviceTabData());
+      if (mounted) setState(() {});
+    } catch (error, stack) {
+      debugPrint('[BXP-Nordic] loadDeviceTab failed: $error\n$stack');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load device info: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _loadSettingTab() async {
+    if (widget.session.isSettingTabLoaded) return;
+    try {
+      await runWithBleLoading(context, () async {
+        await widget.session.loadSettingTabData();
+        await _settingTabKey.currentState?.loadTabData();
+      });
+      if (mounted) setState(() {});
+    } catch (error, stack) {
+      debugPrint('[BXP-Nordic] loadSettingTab failed: $error\n$stack');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to load settings: $error')),
+        );
+      }
+    }
+  }
+
+  void _selectTab(int index) {
+    if (_tabIndex == index) return;
+    setState(() => _tabIndex = index);
+    if (index == 1) {
+      unawaited(_loadSettingTab());
+    } else if (index == 2) {
+      unawaited(_loadDeviceTab());
+    }
   }
 
   Future<void> _onDisconnect(NordicDisconnectEvent event) async {
@@ -117,8 +175,8 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
   Widget build(BuildContext context) {
     final tabs = [
       SlotTab(key: _slotTabKey, session: widget.session),
-      DeviceTab(key: _deviceTabKey, session: widget.session),
       SettingTab(key: _settingTabKey, session: widget.session),
+      DeviceTab(key: _deviceTabKey, session: widget.session),
     ];
 
     return PopScope(
@@ -157,8 +215,8 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
               child: Row(
                 children: [
                   _tabButton(0, 'SLOT'),
-                  _tabButton(1, 'DEVICE'),
-                  _tabButton(2, 'SETTING'),
+                  _tabButton(1, 'SETTING'),
+                  _tabButton(2, 'DEVICE'),
                 ],
               ),
             ),
@@ -176,7 +234,7 @@ class _DeviceDetailPageState extends State<DeviceDetailPage> {
     final selected = _tabIndex == index;
     return Expanded(
       child: InkWell(
-        onTap: () => setState(() => _tabIndex = index),
+        onTap: () => _selectTab(index),
         child: Container(
           height: 48,
           alignment: Alignment.center,

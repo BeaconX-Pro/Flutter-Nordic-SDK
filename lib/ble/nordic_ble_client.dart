@@ -18,7 +18,6 @@ enum NordicOrderType { read, write, writeNoResponse }
 class NordicBleClient {
   final Map<String, BluetoothCharacteristic> _characteristics = {};
   final Map<String, StreamSubscription<List<int>>> _notifySubscriptions = {};
-  final Map<String, Completer<List<int>>> _pendingRequests = {};
   final _disconnectController = StreamController<NordicDisconnectEvent>.broadcast();
   final _lockTimeoutController = StreamController<NordicLockTimeoutEvent>.broadcast();
   final _thNotifyController = StreamController<List<int>>.broadcast();
@@ -28,6 +27,8 @@ class NordicBleClient {
   final _lightCurrentController = StreamController<List<int>>.broadcast();
   StreamSubscription<BluetoothConnectionState>? _connectionStateSubscription;
   Future<void> _requestChain = Future<void>.value();
+  Completer<List<int>>? _pendingParamCompleter;
+  int? _pendingParamKey;
 
   BluetoothDevice? _device;
   bool _isOtaMode = false;
@@ -43,7 +44,27 @@ class NordicBleClient {
   BluetoothDevice? get device => _device;
   bool get isConnected => _device?.isConnected ?? false;
   bool get isOtaMode => _isOtaMode;
-  bool get isNewVersion => _characteristics[NordicUuids.modelNumber] == null;
+  bool get isNewVersion =>
+      _isNewVersionOverride ?? (_characteristics[NordicUuids.modelNumber] == null);
+
+  bool hasCharacteristic(String uuid) => _characteristics.containsKey(uuid);
+
+  /// Native updates [MokoSupport.isNewVersion] from product date year (2A25).
+  void applyProductDateForNewVersion(String productDate) {
+    if (productDate.length < 4) {
+      return;
+    }
+    final year = int.tryParse(productDate.substring(0, 4));
+    if (year != null) {
+      _isNewVersionOverride = year >= 2021;
+    }
+  }
+
+  void applyNewVersionFromYear(int year) {
+    _isNewVersionOverride = year >= 2021;
+  }
+
+  bool? _isNewVersionOverride;
 
   Future<void> connectWithRetry(BluetoothDevice device, {bool isOta = false}) async {
     _device = device;
@@ -100,12 +121,16 @@ class NordicBleClient {
 
   Future<String> readLockStateHex() async {
     final value = await _readCharacteristic(NordicUuids.lockState);
-    return hexString(value);
+    final hex = hexString(value);
+    debugPrint('[BXP-Nordic] read lock_state: $hex (raw: $value)');
+    return hex;
   }
 
   Future<int> readLockState() async {
     final value = await _readCharacteristic(NordicUuids.lockState);
-    return value.isEmpty ? 0 : value[0] & 0xFF;
+    final state = value.isEmpty ? 0 : value[0] & 0xFF;
+    debugPrint('[BXP-Nordic] read lock_state: $state (raw: $value)');
+    return state;
   }
 
   Future<void> setPasswordVerification(bool enabled) async {
@@ -123,22 +148,24 @@ class NordicBleClient {
   }
 
   Future<List<int>> readUnlockChallenge() async {
-    return _readCharacteristic(NordicUuids.unlock);
+    final value = await _readCharacteristic(NordicUuids.unlock);
+    debugPrint('[BXP-Nordic] read unlock challenge: ${hexString(value)} (raw: $value)');
+    return value;
   }
 
   Future<void> writeUnlock(List<int> encrypted) async {
+    debugPrint('[BXP-Nordic] write unlock data: ${hexString(encrypted)} (raw: $encrypted)');
     await _writeCharacteristic(NordicUuids.unlock, encrypted);
   }
 
-  Future<void> unlockWithPassword(String password) async {
+  /// Unlock after reconnect: read challenge -> AES encrypt -> write unlock -> verify lock_state.
+  Future<String> unlockWithPassword(String password) async {
     final challenge = await readUnlockChallenge();
     final passwordBytes = passwordToBytes(password);
+    debugPrint('[BXP-Nordic] unlock password bytes: ${hexString(passwordBytes)}');
     final encrypted = nordicAesEncrypt(challenge, passwordBytes);
     await writeUnlock(encrypted);
-    final lockState = await readLockStateHex();
-    if (lockState == '00') {
-      throw NordicProtocolException('Password incorrect');
-    }
+    return readLockStateHex();
   }
 
   Future<NordicParamResponse> readParam(NordicParamsKey key) async {
@@ -174,14 +201,24 @@ class NordicBleClient {
     return bytesToAscii(value);
   }
 
-  Future<List<int>> readSlotTypes() => _readCharacteristic(NordicUuids.slotType);
-
-  Future<int> readDeviceType() {
-    return _readCharacteristic(NordicUuids.deviceType).then((v) => v.isEmpty ? 0 : v[0]);
+  Future<List<int>> readSlotTypes() async {
+    final value = await _readCharacteristic(NordicUuids.slotType);
+    debugPrint('[BXP-Nordic] read slot_type (${NordicUuids.slotType}): ${hexString(value)}');
+    return value;
   }
 
-  Future<int> readBatteryMv() {
-    return _readCharacteristic(NordicUuids.battery).then(bytesToInt);
+  Future<int> readDeviceType() async {
+    final value = await _readCharacteristic(NordicUuids.deviceType);
+    final type = value.isEmpty ? 0 : (value.length == 1 ? value[0] : value[1]) & 0xFF;
+    debugPrint('[BXP-Nordic] read device_type: $type (raw: $value)');
+    return type;
+  }
+
+  Future<int> readBatteryMv() async {
+    final value = await _readCharacteristic(NordicUuids.battery);
+    final mv = bytesToInt(value);
+    debugPrint('[BXP-Nordic] read battery: ${mv}mV (raw: $value)');
+    return mv;
   }
 
   Future<void> selectSlot(NordicSlot slot) async {
@@ -301,8 +338,8 @@ class NordicBleClient {
 
   Future<void> _enableCoreNotifications() async {
     await _subscribe(NordicUuids.disconnect, _handleDisconnectNotify);
+    // E62A0002 (params) is write-only; read/write results arrive on E62A0003.
     await _subscribe(NordicUuids.lockedNotify, _handleLockedNotify);
-    await _subscribe(NordicUuids.params, _handleParamsNotify);
   }
 
   void _handleDisconnectNotify(List<int> value) {
@@ -313,51 +350,117 @@ class NordicBleClient {
   }
 
   void _handleLockedNotify(List<int> value) {
-    if (value.length >= 2 && (value[1] & 0xFF) == 0x63) {
-      _lockTimeoutController.add(const NordicLockTimeoutEvent());
-    }
-  }
-
-  void _handleParamsNotify(List<int> value) {
-    if (value.isEmpty || value[0] != NordicProtocolConstants.frameHeader) {
+    if (value.isEmpty) {
       return;
     }
-    final key = (value[1] & 0xFF).toRadixString(16);
-    _completeRequest(key, value);
+    if (NordicProtocolCodec.isParamFrameHeader(value[0])) {
+      final pending = _pendingParamCompleter;
+      final expectedKey = _pendingParamKey;
+      if (pending != null &&
+          expectedKey != null &&
+          value.length >= 2 &&
+          (value[1] & 0xFF) == expectedKey &&
+          !pending.isCompleted) {
+        debugPrint('[BXP-Nordic] param response (E62A0003): ${hexString(value)}');
+        pending.complete(value);
+      }
+      return;
+    }
+    if (value.length >= 2 && (value[1] & 0xFF) == 0x63) {
+      debugPrint('[BXP-Nordic] lock timeout notify: ${hexString(value)}');
+      _lockTimeoutController.add(const NordicLockTimeoutEvent());
+      return;
+    }
+    debugPrint('[BXP-Nordic] E62A0003 notify (ignored): ${hexString(value)}');
   }
 
   Future<List<int>> _sendParamsFrame(List<int> payload, int key) {
     return _enqueueRequest(() async {
-      final requestKey = key.toRadixString(16);
+      final device = _device;
+      if (device == null) {
+        throw NordicProtocolException('Device not connected');
+      }
+
+      final expectedKey = key & 0xFF;
       final completer = Completer<List<int>>();
-      _pendingRequests[requestKey] = completer;
+      final lockedNotifyUuid = Guid(NordicUuids.lockedNotify).str128;
+
+      void tryComplete(List<int> value) {
+        if (value.length < 2 ||
+            !NordicProtocolCodec.isParamFrameHeader(value[0]) ||
+            (value[1] & 0xFF) != expectedKey ||
+            completer.isCompleted) {
+          return;
+        }
+        debugPrint('[BXP-Nordic] param response (E62A0003): ${hexString(value)}');
+        completer.complete(value);
+      }
+
+      // Use the global FBP event stream; per-characteristic onValueReceived can
+      // miss notifications when primaryServiceUuid / instanceId filters differ.
+      late final StreamSubscription<OnCharacteristicReceivedEvent> subscription;
+      subscription = FlutterBluePlus.events.onCharacteristicReceived
+          .where((event) => event.device.remoteId == device.remoteId)
+          .where((event) => event.error == null)
+          .where((event) => event.characteristic.characteristicUuid.str128 == lockedNotifyUuid)
+          .listen((event) => tryComplete(event.value));
+
+      _pendingParamKey = expectedKey;
+      _pendingParamCompleter = completer;
       try {
-        await _writeCharacteristic(NordicUuids.params, payload);
+        await _writeCharacteristicDirect(NordicUuids.params, payload);
+
+        final notifyChar = _require(NordicUuids.lockedNotify);
+        for (var attempt = 0; attempt < 20 && !completer.isCompleted; attempt++) {
+          tryComplete(notifyChar.lastValue);
+          if (completer.isCompleted) {
+            break;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+
         return await completer.future.timeout(
           NordicProtocolConstants.requestTimeout,
-          onTimeout: () => throw NordicProtocolTimeoutException(requestKey),
+          onTimeout: () => throw NordicProtocolTimeoutException(expectedKey.toRadixString(16)),
         );
       } finally {
-        _pendingRequests.remove(requestKey);
+        _pendingParamCompleter = null;
+        _pendingParamKey = null;
+        await subscription.cancel();
       }
     });
   }
 
   Future<List<int>> _readCharacteristic(String uuid) {
-    return _enqueueRequest(() async {
-      final characteristic = _require(uuid);
-      final value = await characteristic.read();
-      return value;
-    });
+    return _enqueueRequest(() => _readCharacteristicDirect(uuid));
+  }
+
+  Future<List<int>> _readCharacteristicDirect(String uuid) async {
+    final characteristic = _require(uuid);
+    final value = await characteristic.read().timeout(
+      NordicProtocolConstants.requestTimeout,
+      onTimeout: () => throw NordicProtocolTimeoutException(uuid),
+    );
+    if (uuid != NordicUuids.lockState) {
+      debugPrint('[BXP-Nordic] read $uuid: ${hexString(value)} (raw: $value)');
+    }
+    return value;
   }
 
   Future<void> _writeCharacteristic(String uuid, List<int> data) {
-    return _enqueueRequest(() async {
-      final characteristic = _require(uuid);
-      final withoutResponse = !characteristic.properties.write &&
-          characteristic.properties.writeWithoutResponse;
-      await characteristic.write(data, withoutResponse: withoutResponse);
-    });
+    return _enqueueRequest(() => _writeCharacteristicDirect(uuid, data));
+  }
+
+  Future<void> _writeCharacteristicDirect(String uuid, List<int> data) async {
+    final characteristic = _require(uuid);
+    final withoutResponse = uuid == NordicUuids.params ||
+        (!characteristic.properties.write && characteristic.properties.writeWithoutResponse);
+    if (uuid == NordicUuids.params) {
+      debugPrint('[BXP-Nordic] write param: ${hexString(data)} (raw: $data)');
+    } else {
+      debugPrint('[BXP-Nordic] write $uuid: ${hexString(data)}');
+    }
+    await characteristic.write(data, withoutResponse: withoutResponse);
   }
 
   Future<void> _subscribe(String uuid, void Function(List<int>) onData) async {
@@ -371,13 +474,6 @@ class NordicBleClient {
     final task = _requestChain.then((_) => action());
     _requestChain = task.then((_) {}, onError: (_) {});
     return task;
-  }
-
-  void _completeRequest(String requestKey, List<int> value) {
-    final completer = _pendingRequests[requestKey];
-    if (completer != null && !completer.isCompleted) {
-      completer.complete(value);
-    }
   }
 
   void _putChar(BluetoothService service, String uuid) {
@@ -431,12 +527,12 @@ class NordicBleClient {
       await subscription.cancel();
     }
     _notifySubscriptions.clear();
-    for (final completer in _pendingRequests.values) {
-      if (!completer.isCompleted) {
-        completer.completeError(NordicProtocolException('Connection closed'));
-      }
+    final pendingParam = _pendingParamCompleter;
+    if (pendingParam != null && !pendingParam.isCompleted) {
+      pendingParam.completeError(NordicProtocolException('Connection closed'));
     }
-    _pendingRequests.clear();
+    _pendingParamCompleter = null;
+    _pendingParamKey = null;
   }
 }
 
@@ -447,6 +543,14 @@ class NordicProtocolException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// Device is locked; disconnect and prompt for password (native lock_state == 0x00).
+class NordicPasswordRequiredException implements Exception {
+  const NordicPasswordRequiredException();
+
+  @override
+  String toString() => 'Password required';
 }
 
 class NordicProtocolTimeoutException extends TimeoutException {

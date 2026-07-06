@@ -16,11 +16,21 @@ class SlotTab extends StatefulWidget {
 }
 
 class SlotTabState extends State<SlotTab> {
+  /// Overrides session slot types after editing a slot in detail page.
+  List<SlotFrameType?>? _refreshedSlotTypes;
+
+  List<SlotFrameType?> get _displaySlotTypes {
+    if (_refreshedSlotTypes != null) {
+      return _refreshedSlotTypes!;
+    }
+    if (widget.session.isSlotTabLoaded) {
+      return widget.session.deviceInfo.slotTypes;
+    }
+    return List.filled(6, null);
+  }
+
   Future<void> _openSlot(int slotIndex) async {
-    final slotTypes = widget.session.deviceInfo.slotTypes;
-    final frameType = slotIndex < slotTypes.length && slotTypes[slotIndex] != null
-        ? slotTypes[slotIndex]!
-        : SlotFrameType.noData;
+    final frameType = _displaySlotTypes[slotIndex] ?? SlotFrameType.noData;
 
     final refreshed = await Navigator.of(context).push<bool>(
       AppTheme.slidePageRoute(
@@ -33,21 +43,26 @@ class SlotTabState extends State<SlotTab> {
     );
 
     if (refreshed == true && mounted) {
-      await _reloadSlotTypes();
+      await runWithBleLoading(context, () async {
+        final bytes = await widget.session.client.readSlotTypes();
+        if (!mounted) {
+          return;
+        }
+        setState(() => _refreshedSlotTypes = SlotFrameType.parseList(bytes));
+      });
     }
   }
 
-  Future<void> _reloadSlotTypes() async {
-    await runWithBleLoading(context, () async {
-      await widget.session.client.readSlotTypes();
-      if (mounted) setState(() {});
-    });
+  String _slotTypeLabel(int index) {
+    final types = _displaySlotTypes;
+    if (index >= types.length) {
+      return SlotFrameType.noData.label;
+    }
+    return types[index]?.label ?? SlotFrameType.noData.label;
   }
 
   @override
   Widget build(BuildContext context) {
-    final slotTypes = widget.session.deviceInfo.slotTypes;
-
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
@@ -61,9 +76,7 @@ class SlotTabState extends State<SlotTab> {
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               subtitle: Text(
-                i < slotTypes.length && slotTypes[i] != null
-                    ? slotTypes[i]!.label
-                    : 'Unknown',
+                _slotTypeLabel(i),
                 style: TextStyle(color: DeviceDetailTheme.textSecondary),
               ),
               trailing: const Icon(Icons.chevron_right),

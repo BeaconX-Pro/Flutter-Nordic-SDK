@@ -19,7 +19,8 @@ android {
         applicationId = "com.moko.ft.nordic"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // MKBleLib:1.0.0-beacon requires minSdk 26+
+        minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -42,4 +43,16 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Bundles Nordic DFU used by DfuServiceNordic / MainActivity native bridge.
+    implementation("com.github.MOKO-Android-Base-Library:MKBleLib:1.0.0-beacon")
+    implementation("androidx.localbroadcastmanager:localbroadcastmanager:1.1.0")
+}
+
+// nordic_dfu (kept for iOS) transitively pulls no.nordicsemi.android:dfu:2.11.0.
+// Exclude it from the app so only MKBleLib's bundled DFU classes are packaged.
+configurations.configureEach {
+    exclude(group = "no.nordicsemi.android", module = "dfu")
 }

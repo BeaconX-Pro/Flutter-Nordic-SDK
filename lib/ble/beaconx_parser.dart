@@ -8,12 +8,19 @@ class BeaconXParser {
   BeaconXParser._();
 
   static final Map<String, BeaconXInfo> _cache = {};
-  static final Map<String, int> _lastScanMs = {};
+  static final Map<String, DateTime> _lastScanTime = {};
+  static final Map<String, DateTime> _lastProcessedScanTime = {};
 
   static BeaconXInfo? parse(ScanResult result) {
     final record = result.advertisementData;
-    final mac = result.device.remoteId.str;
-    final name = record.advName.isNotEmpty ? record.advName : result.device.platformName;
+    final deviceId = result.device.remoteId.str;
+    // onScanResults re-emits the full device list; only refresh interval when
+    // this device actually advertised again (timestamp changed).
+    if (_lastProcessedScanTime[deviceId] == result.timeStamp &&
+        _cache.containsKey(deviceId)) {
+      return _cache[deviceId];
+    }
+    final name = record.advName.isNotEmpty ? record.advName : "N/A";
 
     var battery = -1;
     var lockState = -1;
@@ -23,7 +30,11 @@ class BeaconXParser {
     var isOta = false;
     List<int>? values;
     var type = -1;
-
+    String? macFromFeab;
+    String? advFirmwareVersionHex;
+    // if (!mac.contains("94:79")) {
+    //   return null;
+    // }
     final manufacturer = record.manufacturerData;
     if (manufacturer.containsKey(0x004C)) {
       final bytes = manufacturer[0x004C]!;
@@ -36,7 +47,7 @@ class BeaconXParser {
     for (final entry in record.serviceData.entries) {
       final uuid = entry.key.toString().toLowerCase();
       final bytes = entry.value;
-      if (uuid.startsWith('0000feaa')) {
+      if (uuid.startsWith('feaa')) {
         final frameType = bytes.isNotEmpty ? bytes[0] & 0xFF : -1;
         switch (frameType) {
           case BeaconXFrameTypes.uid:
@@ -52,8 +63,17 @@ class BeaconXParser {
             return null;
         }
         values = bytes;
-      } else if (uuid.startsWith('0000feab')) {
+      } else if (uuid.startsWith('feab')) {
         final frameType = bytes.isNotEmpty ? bytes[0] & 0xFF : -1;
+        if (frameType == BeaconXFrameTypes.info) {
+          final infoMeta = parseFeabInfoMeta(bytes);
+          macFromFeab ??= infoMeta?.mac;
+          if (infoMeta?.firmwareVersionHex != null) {
+            advFirmwareVersionHex = infoMeta!.firmwareVersionHex;
+          }
+        } else {
+          macFromFeab ??= macFromFeabServiceData(bytes);
+        }
         switch (frameType) {
           case BeaconXFrameTypes.info:
             if (bytes.length != 15) return null;
@@ -88,7 +108,7 @@ class BeaconXParser {
             return null;
         }
         values = bytes;
-      } else if (uuid.startsWith('0000feac')) {
+      } else if (uuid.startsWith('feac')) {
         final frameType = bytes.isNotEmpty ? bytes[0] & 0xFF : -1;
         if (frameType == BeaconXFrameTypes.info) {
           if (bytes.length != 15) return null;
@@ -97,7 +117,7 @@ class BeaconXParser {
           lockState = bytes[5] & 0xFF;
           values = bytes;
         }
-      } else if (uuid.startsWith('0000eb01')) {
+      } else if (uuid.startsWith('eb01')) {
         type = BeaconXFrameTypes.ibeacon;
         if (bytes.length == 8) {
           battery = bytesToInt(bytes.sublist(0, 2));
@@ -112,7 +132,7 @@ class BeaconXParser {
     }
 
     for (final uuid in record.serviceUuids) {
-      if (uuid.toString().toLowerCase().startsWith('0000eaff') && name == 'MK_OTA') {
+      if (uuid.toString().toLowerCase().startsWith('eaff') && name == 'MK_OTA') {
         isOta = true;
         type = BeaconXFrameTypes.ota;
         values = hexToBytes(uuid.toString().replaceAll('-', ''));
@@ -123,11 +143,15 @@ class BeaconXParser {
       return null;
     }
 
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final previous = _cache[mac];
-    final lastMs = _lastScanMs[mac];
-    final scanIntervalMs = lastMs == null ? 0 : now - lastMs;
-    _lastScanMs[mac] = now;
+    final mac = macFromFeab ?? deviceId;
+
+    final previous = _cache[deviceId];
+    final previousScanTime = _lastScanTime[deviceId];
+    final scanIntervalMs = previousScanTime == null
+        ? 0
+        : result.timeStamp.difference(previousScanTime).inMilliseconds;
+    _lastScanTime[deviceId] = result.timeStamp;
+    _lastProcessedScanTime[deviceId] = result.timeStamp;
 
     final dataHex = hexString(values);
     final validData = <String, BeaconXValidData>{};
@@ -145,7 +169,14 @@ class BeaconXParser {
       validData[dataHex] = validEntry;
     }
 
-    final info = (previous ?? BeaconXInfo(mac: mac, name: name, rssi: result.rssi)).copyWith(
+    final info = (previous ??
+            BeaconXInfo(
+              mac: mac,
+              deviceId: deviceId,
+              name: name,
+              rssi: result.rssi,
+            ))
+        .copyWith(
       name: name.isNotEmpty ? name : previous?.name ?? mac,
       rssi: result.rssi,
       batteryMv: battery >= 0 ? battery : previous?.batteryMv ?? -1,
@@ -160,15 +191,17 @@ class BeaconXParser {
           : previous?.rangingData,
       needParseData: needParseData >= 0 ? needParseData : previous?.needParseData ?? -1,
       scanIntervalMs: scanIntervalMs,
+      advFirmwareVersionHex: advFirmwareVersionHex ?? previous?.advFirmwareVersionHex ?? '',
       validData: {...previous?.validData ?? {}, ...validData},
     );
 
-    _cache[mac] = info;
+    _cache[deviceId] = info;
     return info;
   }
 
   static void clearCache() {
     _cache.clear();
-    _lastScanMs.clear();
+    _lastScanTime.clear();
+    _lastProcessedScanTime.clear();
   }
 }

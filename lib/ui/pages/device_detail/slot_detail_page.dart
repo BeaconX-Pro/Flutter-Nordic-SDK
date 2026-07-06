@@ -72,20 +72,24 @@ class _SlotDetailPageState extends State<SlotDetailPage> {
       _triggerOptions.add(NordicTriggerType.move);
     }
     _triggerOptions.addAll([
-      NordicTriggerType.tapSingle,
+      if (!widget.session.deviceInfo.noSingleTrigger) NordicTriggerType.tapSingle,
       NordicTriggerType.tapDouble,
       NordicTriggerType.tapTriple,
     ]);
     if ((type & 4) != 0) {
       _triggerOptions.add(NordicTriggerType.light);
     }
-    _triggerOptions.add(NordicTriggerType.tamper);
+    if (widget.session.deviceInfo.supportTamperDetect) {
+      _triggerOptions.add(NordicTriggerType.tamper);
+    }
   }
 
   void _applyToControllers(SlotData data) {
     _namespaceController.text = data.namespace;
     _instanceController.text = data.instanceId;
-    _urlController.text = _hexToAscii(data.urlContent);
+    _urlController.text = data.frameType == SlotFrameType.url
+        ? decodeUrlContentHex(data.urlContent)
+        : _hexToAscii(data.urlContent);
     _deviceNameController.text = data.deviceName;
     _uuidController.text = data.iBeaconUuid;
     _majorController.text = int.tryParse(data.major, radix: 16)?.toString() ?? data.major;
@@ -185,7 +189,7 @@ class _SlotDetailPageState extends State<SlotDetailPage> {
         }
       case SlotFrameType.url:
         data.urlSchemeCode = NordicUrlScheme.schemes[_urlSchemeIndex].code;
-        data.urlContent = _asciiToHex(_urlController.text.trim());
+        data.urlContent = encodeUrlContentToHex(_urlController.text);
         if (data.urlContent.isEmpty) {
           _toast('URL cannot be empty');
           return false;
@@ -210,10 +214,6 @@ class _SlotDetailPageState extends State<SlotDetailPage> {
         break;
     }
     return true;
-  }
-
-  String _asciiToHex(String text) {
-    return text.codeUnits.map((c) => c.toRadixString(16).padLeft(2, '0')).join().toUpperCase();
   }
 
   void _toast(String message) {
@@ -300,41 +300,41 @@ class _SlotDetailPageState extends State<SlotDetailPage> {
                 ],
               ),
             ),
-          ],
-          SettingsCard(
-            child: Column(
-              children: [
-                SettingsLabelRow(
-                  label: 'Adv Interval',
-                  child: SettingsTextField(
-                    controller: _intervalController,
-                    suffix: '×100ms',
-                    width: 80,
+            SettingsCard(
+              child: Column(
+                children: [
+                  SettingsLabelRow(
+                    label: 'Adv Interval',
+                    child: SettingsTextField(
+                      controller: _intervalController,
+                      suffix: '×100ms',
+                      width: 80,
+                    ),
                   ),
-                ),
-                const SettingsDivider(),
-                SettingsSliderRow(
-                  label: 'Tx Power',
-                  value: _txPowerIndex.toDouble(),
-                  min: 0,
-                  max: 8,
-                  suffix: NordicTxPower.label(NordicTxPower.fromOrdinal(_txPowerIndex)),
-                  onChanged: (v) => setState(() => _txPowerIndex = v.round()),
-                ),
-                if (data.frameType != SlotFrameType.tlm) ...[
                   const SettingsDivider(),
                   SettingsSliderRow(
-                    label: data.isIBeacon ? 'RSSI@1m' : 'RSSI@0m',
-                    value: _advTxPower,
-                    min: -100,
-                    max: 0,
-                    suffix: '${_advTxPower.round()}dBm',
-                    onChanged: (v) => setState(() => _advTxPower = v),
+                    label: 'Tx Power',
+                    value: _txPowerIndex.toDouble(),
+                    min: 0,
+                    max: 8,
+                    suffix: NordicTxPower.label(NordicTxPower.fromOrdinal(_txPowerIndex)),
+                    onChanged: (v) => setState(() => _txPowerIndex = v.round()),
                   ),
+                  if (data.frameType != SlotFrameType.tlm) ...[
+                    const SettingsDivider(),
+                    SettingsSliderRow(
+                      label: data.isIBeacon ? 'RSSI@1m' : 'RSSI@0m',
+                      value: _advTxPower,
+                      min: -100,
+                      max: 0,
+                      suffix: '${_advTxPower.round()}dBm',
+                      onChanged: (v) => setState(() => _advTxPower = v),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );

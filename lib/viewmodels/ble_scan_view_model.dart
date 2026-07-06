@@ -16,6 +16,7 @@ class BleScanViewModel extends ChangeNotifier {
   final Map<String, BeaconXInfo> _devices = {};
   StreamSubscription<List<ScanResult>>? _scanSubscription;
   Timer? _scanTimer;
+  Timer? _uiRefreshTimer;
 
   bool _isScanning = false;
   bool _retryScanOnResume = false;
@@ -54,6 +55,7 @@ class BleScanViewModel extends ChangeNotifier {
     _disposed = true;
     _scanTimer?.cancel();
     _scanTimer = null;
+    _stopUiRefreshTimer();
     stopScan();
     unawaited(_connectedSession?.disconnect());
     _connectedSession = null;
@@ -134,8 +136,10 @@ class BleScanViewModel extends ChangeNotifier {
     if (clearDevices) {
       _devices.clear();
       BeaconXParser.clearCache();
+      _safeNotify();
     }
     _setIsScanning(true);
+    _startUiRefreshTimer();
 
     final granted = await _requestPermissions(context);
     if (!granted) {
@@ -161,16 +165,11 @@ class BleScanViewModel extends ChangeNotifier {
       _scanSubscription?.cancel();
       _scanSubscription = FlutterBluePlus.onScanResults.listen(
         (results) {
-          var changed = false;
           for (final result in results) {
             final parsed = BeaconXParser.parse(result);
             if (parsed != null) {
-              _devices[parsed.mac] = parsed;
-              changed = true;
+              _devices[parsed.deviceId] = parsed;
             }
-          }
-          if (changed) {
-            _safeNotify();
           }
         },
         onError: (error) {
@@ -200,10 +199,26 @@ class BleScanViewModel extends ChangeNotifier {
   void stopScan() {
     _scanTimer?.cancel();
     _scanTimer = null;
+    _stopUiRefreshTimer();
     _scanSubscription?.cancel();
     _scanSubscription = null;
     FlutterBluePlus.stopScan();
     _setIsScanning(false);
+  }
+
+  void _startUiRefreshTimer() {
+    _uiRefreshTimer?.cancel();
+    _uiRefreshTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!_isScanning || _disposed) {
+        return;
+      }
+      _safeNotify();
+    });
+  }
+
+  void _stopUiRefreshTimer() {
+    _uiRefreshTimer?.cancel();
+    _uiRefreshTimer = null;
   }
 
   Future<NordicDeviceSession> connectDevice({
@@ -221,7 +236,7 @@ class BleScanViewModel extends ChangeNotifier {
     await _connectedSession?.disconnect();
     final session = await NordicDeviceSession.connect(
       beaconInfo: device,
-      password: device.passwordLocked ? password : null,
+      password: password,
     );
     _connectedSession = session;
     _safeNotify();
@@ -461,6 +476,9 @@ class BleScanViewModel extends ChangeNotifier {
       return;
     }
     _isScanning = value;
+    if (!value) {
+      _stopUiRefreshTimer();
+    }
     _safeNotify();
   }
 

@@ -4,6 +4,11 @@ import 'nordic_params_key.dart';
 class NordicProtocolCodec {
   NordicProtocolCodec._();
 
+  static bool isParamFrameHeader(int byte) {
+    return byte == NordicProtocolConstants.frameHeader ||
+        byte == NordicProtocolConstants.frameResponseHeader;
+  }
+
   static List<int> buildReadFrame(NordicParamsKey key) {
     return [
       NordicProtocolConstants.frameHeader,
@@ -27,7 +32,7 @@ class NordicProtocolCodec {
   }
 
   static NordicParamResponse? parseResponse(List<int> value) {
-    if (value.length < 4 || value[0] != NordicProtocolConstants.frameHeader) {
+    if (value.length < 4 || !isParamFrameHeader(value[0])) {
       return null;
     }
     final key = value[1] & 0xFF;
@@ -46,7 +51,7 @@ class NordicProtocolCodec {
     if (value.isEmpty) {
       return false;
     }
-    if (value[0] == NordicProtocolConstants.frameHeader) {
+    if (isParamFrameHeader(value[0])) {
       return (value[1] & 0xFF) == key;
     }
     return true;

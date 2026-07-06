@@ -40,6 +40,7 @@ class NordicProtocolConstants {
   NordicProtocolConstants._();
 
   static const frameHeader = 0xEA;
+  static const frameResponseHeader = 0xEB;
   static const requestTimeout = Duration(seconds: 3);
   static const connectTotalTimeout = Duration(seconds: 50);
   static const connectMaxAttempts = 5;

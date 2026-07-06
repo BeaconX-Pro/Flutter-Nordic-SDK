@@ -75,15 +75,30 @@ enum SlotFrameType {
     }
     return null;
   }
+
+  /// Parse 6 slot type bytes from characteristic E62A0005.
+  static List<SlotFrameType?> parseList(List<int> bytes) {
+    return List.generate(6, (index) {
+      if (index >= bytes.length) {
+        return null;
+      }
+      return fromCode(bytes[index] & 0xFF);
+    });
+  }
+
+  static String labelForByte(int byte) {
+    return fromCode(byte)?.label ?? 'Unknown';
+  }
 }
 
 enum NordicSlot {
-  slot1(1),
-  slot2(2),
-  slot3(3),
-  slot4(4),
-  slot5(5),
-  slot6(6);
+  /// A3C87502 slot channel: 0~5 (native SlotEnum.SLOT_1 = 0).
+  slot1(0),
+  slot2(1),
+  slot3(2),
+  slot4(3),
+  slot5(4),
+  slot6(5);
 
   const NordicSlot(this.slotNumber);
 

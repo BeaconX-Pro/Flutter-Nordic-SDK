@@ -15,6 +15,10 @@ class DeviceTab extends StatefulWidget {
 class DeviceTabState extends State<DeviceTab> {
   @override
   Widget build(BuildContext context) {
+    if (!widget.session.isDeviceTabLoaded) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
     final info = widget.session.deviceInfo;
 
     return ListView(

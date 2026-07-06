@@ -27,14 +27,13 @@ class SettingTab extends StatefulWidget {
 }
 
 class SettingTabState extends State<SettingTab> {
-  bool _connectable = false;
   final _intervalController = TextEditingController();
 
-  @override
-  void initState() {
-    super.initState();
-    _connectable = widget.session.deviceInfo.connectable;
-    _loadEffectiveClickInterval();
+  Future<void> loadTabData() async {
+    await _loadEffectiveClickInterval();
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _loadEffectiveClickInterval() async {
@@ -47,17 +46,6 @@ class SettingTabState extends State<SettingTab> {
         _intervalController.text = (interval / 100).round().toString();
       }
     } catch (_) {}
-  }
-
-  Future<void> _toggleConnectable(bool value) async {
-    await runWithBleLoading(context, () async {
-      await widget.session.client.writeCharacteristicRaw(
-        NordicUuids.connectable,
-        [value ? 1 : 0],
-      );
-      if (!mounted) return;
-      setState(() => _connectable = value);
-    });
   }
 
   Future<void> _saveEffectiveClickInterval() async {
@@ -140,9 +128,13 @@ class SettingTabState extends State<SettingTab> {
     }
 
     final zipPath = await prepareDfuZipPath(result.files.single.path!);
-    final address = dfuAddressFromMac(widget.session.deviceInfo.mac);
+    final address = dfuConnectAddress(
+      mac: widget.session.deviceInfo.mac,
+      deviceId: widget.session.beaconInfo.deviceId,
+    );
+    final deviceName = widget.session.beaconInfo.name;
 
-    await widget.session.disconnect();
+    // Native DeviceInfoActivity starts DFU while the BLE session is still connected.
     NordicDfuCoordinator.markStarted();
 
     if (!mounted) return;
@@ -151,6 +143,8 @@ class SettingTabState extends State<SettingTab> {
       await NordicDfuService.start(
         address: address,
         filePath: zipPath,
+        deviceName: deviceName,
+        isUpgradeDisconnected: widget.session.deviceInfo.isUpgradeDisconnected,
         onStatus: progress.update,
         onProgress: (percent) => progress.update('Progress:$percent%'),
       );
@@ -178,6 +172,19 @@ class SettingTabState extends State<SettingTab> {
     Navigator.of(context).push(AppTheme.slidePageRoute(page));
   }
 
+  Future<void> _openQuickSwitch() async {
+    await Navigator.of(context).push(
+      AppTheme.slidePageRoute(QuickSwitchPage(session: widget.session)),
+    );
+    if (!mounted) return;
+    await runWithBleLoading(context, () async {
+      final lockStateHex = await widget.session.client.readLockStateHex();
+      widget.session.deviceInfo =
+          widget.session.deviceInfo.copyWith(lockStateHex: lockStateHex);
+      if (mounted) setState(() {});
+    });
+  }
+
   @override
   void dispose() {
     _intervalController.dispose();
@@ -186,19 +193,18 @@ class SettingTabState extends State<SettingTab> {
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.session.isSettingTabLoaded) {
+      return const Center(child: CircularProgressIndicator());
+    }
+
     final deviceType = widget.session.deviceInfo.deviceType;
     final showSensor = deviceType != 0;
+    final passwordVerifyEnabled = widget.session.deviceInfo.passwordVerificationEnabled;
+    final canModifyPassword = passwordVerifyEnabled && widget.session.password.isNotEmpty;
 
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        SettingsCard(
-          child: SettingsSwitchRow(
-            label: 'Connectable',
-            value: _connectable,
-            onChanged: _toggleConnectable,
-          ),
-        ),
         if (showSensor)
           SettingsCard(
             child: SettingsNavRow(
@@ -209,7 +215,7 @@ class SettingTabState extends State<SettingTab> {
         SettingsCard(
           child: SettingsNavRow(
             title: 'Quick Switch',
-            onTap: () => _open(QuickSwitchPage(session: widget.session)),
+            onTap: _openQuickSwitch,
           ),
         ),
         SettingsCard(
@@ -239,12 +245,13 @@ class SettingTabState extends State<SettingTab> {
             ],
           ),
         ),
-        SettingsCard(
-          child: SettingsNavRow(
-            title: 'Change Password',
-            onTap: _changePassword,
+        if (canModifyPassword)
+          SettingsCard(
+            child: SettingsNavRow(
+              title: 'Change Password',
+              onTap: _changePassword,
+            ),
           ),
-        ),
         SettingsCard(
           child: SettingsNavRow(
             title: 'Turn Off',
@@ -258,12 +265,13 @@ class SettingTabState extends State<SettingTab> {
             onTap: _startDfu,
           ),
         ),
-        SettingsCard(
-          child: SettingsNavRow(
-            title: 'Factory Reset',
-            onTap: _factoryReset,
+        if (passwordVerifyEnabled)
+          SettingsCard(
+            child: SettingsNavRow(
+              title: 'Factory Reset',
+              onTap: _factoryReset,
+            ),
           ),
-        ),
       ],
     );
   }

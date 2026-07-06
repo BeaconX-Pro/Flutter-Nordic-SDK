@@ -8,6 +8,13 @@ Future<String> prepareDfuZipPath(String sourcePath) async {
   return file.path;
 }
 
-String dfuAddressFromMac(String mac) {
+/// Android DFU uses MAC; iOS nordic_dfu requires the platform BLE UUID (`deviceId`).
+String dfuConnectAddress({
+  required String mac,
+  required String deviceId,
+}) {
+  if (Platform.isIOS) {
+    return deviceId;
+  }
   return mac;
 }
